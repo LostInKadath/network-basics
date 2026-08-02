@@ -18,11 +18,30 @@
 
 struct Descriptor
 {
-	Descriptor(int value) : m_value(value) {}
-	Descriptor(Descriptor&&) = default;
+	static const int InvalidValue = -1;
+
+	Descriptor(int value)
+		: m_value(value)
+	{}
+
+	Descriptor(const Descriptor&) = delete;
+
+	Descriptor(Descriptor&& other)
+		: m_value{ std::exchange(other.m_value, InvalidValue) }
+	{}
+
+	Descriptor& operator=(const Descriptor&) = delete;
+
+	Descriptor& operator=(Descriptor&& other)
+	{
+		m_value = std::exchange(other.m_value, InvalidValue);
+		return *this;
+	}
 
 	~Descriptor()
 	{
+		if (m_value < 0)
+			return;
 		if (const auto res = close(m_value); res != 0)
 			std::cerr << "Error while closing descriptor " << m_value << ": " << std::strerror(errno) << '\n';
 		else
@@ -34,12 +53,12 @@ struct Descriptor
 	bool operator<(const Descriptor& other) const { return m_value < other.m_value; }
 
 private:
-	int m_value{ 0 };
+	int m_value{ InvalidValue };
 };
 
 
 constexpr const uint16_t serverPort = 23339;
-constexpr const int incomingConnections = 3;	// limited by SOMAXCONN
+constexpr const int incomingConnections = 3;	// May be adjusted by the kernel
 
 int main(int argc, char* argv[])
 {
@@ -49,7 +68,7 @@ int main(int argc, char* argv[])
 		SOCK_STREAM,	// TCP
 		0)};		// protocol number, see /etc/protocols
 
-	if (*serverSocket <= 0)
+	if (*serverSocket == -1)
 	{
 		std::cerr << "Couldn't initialize socket: " << std::strerror(errno) << '\n';
 		return -1;
@@ -63,7 +82,8 @@ int main(int argc, char* argv[])
 
 	std::cout << "Binding server address to a socket " << *serverSocket << "...\n";
 
-	if (const int res = bind(*serverSocket, (struct sockaddr*)&serverAddress, sizeof(serverAddress)); res != 0)
+	// Typically one needs to set SO_REUSEADDR, because Linux doesn't release the socket instantly.
+	if (const int res = bind(*serverSocket, reinterpret_cast<sockaddr*>(&serverAddress), sizeof(serverAddress)); res != 0)
 	{
 		std::cerr << "Server couldn't bind address to a socket: " << std::strerror(errno) << std::endl;
 		return -1;
@@ -83,10 +103,11 @@ int main(int argc, char* argv[])
 	// When a client wants to connect, a three-way handshake is done between them and this server.
 	// It's done on the Transport Layer, by a kernel -- no need in accept() in user-space.
 	// After the connection is established, it goes into a queue of pending connections.
-	// The client can now send packets to this connection and even receive ACKs.
-	// Every connection has its own buffers -- a queue of incoming packets. All packets go there
+	// The client can send application data and even receive ACKs immediately after the handshake completes.
+	// Every connection has its own buffers -- a queue of incoming packets. The kernel queues received bytes until the application calls accept() and later recv().
 	while (true) try
 	{
+		// Hang there for educational purposes -- to show that three-way handshake is done before the user-side accept().
 		std::cout << "Server is ready to accept incoming connections. Press any key to accept.\n";
 		if (std::getchar() == 'q')
 			break;
@@ -124,10 +145,21 @@ int main(int argc, char* argv[])
 			sizeof(buffer),	// buffer size
 			0);		// flags
 
-		std::cout << "Message from client: " << buffer << std::endl;
+		if (receivedBytes < 0)
+			std::cerr << "Error while reading message from the client " << clientSocket << ": " << std::strerror(errno) << '\n';
+		else if (receivedBtes == 0)
+			std::cout << "Client " << clientSocket << " has disconnected.\n";
+		else
+		{
+			std::cout << "Message from client " << clientSocket << ":\n";
+			std::cout.write(buffer, receivedBytes);
+			std::cout << std::endl;
+		}
 	}
-	catch (...)
-	{}
+	catch (const std::exception& e)
+	{
+		std::cerr << "Exception thrown: " << e.what() << '\n';
+	}
 
 	std::cout << "Closing all clients connections...\n";
 	clientConnections.clear();
