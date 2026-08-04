@@ -5,6 +5,7 @@
 #include <iostream>
 #include <memory>
 #include <set>
+#include <utility>
 
 #include <arpa/inet.h>
 
@@ -147,7 +148,7 @@ int main(int argc, char* argv[])
 
 		if (receivedBytes < 0)
 			std::cerr << "Error while reading message from the client " << clientSocket << ": " << std::strerror(errno) << '\n';
-		else if (receivedBtes == 0)
+		else if (receivedBytes == 0)
 			std::cout << "Client " << clientSocket << " has disconnected.\n";
 		else
 		{
